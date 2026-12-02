@@ -109,6 +109,12 @@ See the [FRAGSTATS documentation](https://www.umass.edu/landeco/research/fragsta
 .. automethod:: pylandstats.Landscape.contagion
 ```
 
+## Patch centroids
+
+```{eval-rst}
+.. automethod:: pylandstats.Landscape.centroids
+```
+
 ## Computing metrics data frames
 
 ```{eval-rst}
