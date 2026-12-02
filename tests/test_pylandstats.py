@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import rasterio as rio
 from pandas.testing import assert_index_equal
+from scipy import ndimage
 from shapely import geometry
 from sklearn import decomposition, impute, preprocessing
 
@@ -159,6 +160,94 @@ class TestLandscape(unittest.TestCase):
         finally:
             pls.landscape.ENN_NUM_NEIGHBORS = default_num_neighbors
 
+    def test_centroids(self):
+        # 1-pixel patch at (0, 0), 2x2 square at (0..1, 2..3) (class 1),
+        # and an L-shaped patch of class 2 breaking x/y symmetry
+        arr = np.array(
+            [
+                [1, 0, 1, 1],
+                [0, 0, 1, 1],
+                [2, 0, 0, 0],
+                [2, 2, 0, 0],
+            ]
+        )
+        c_cols = ["centroid_x", "centroid_y"]
+        ls_px = pls.Landscape(arr, res=(10, 10), nodata=0)
+        centroids_px = ls_px.centroids()
+        self.assertEqual(list(centroids_px.columns), ["class_val", *c_cols])
+        np.testing.assert_array_equal(centroids_px["class_val"], [1, 1, 2])
+        expected_px = np.array([[0.0, 0.0], [2.5, 0.5], [1 / 3, 8 / 3]])
+        np.testing.assert_allclose(
+            centroids_px[c_cols], expected_px, rtol=0, atol=1e-12
+        )
+        cls2 = ls_px.centroids(class_val=2)
+        self.assertEqual(list(cls2.columns), c_cols)
+        np.testing.assert_allclose(cls2, [[1 / 3, 8 / 3]], rtol=0, atol=1e-12)
+
+        # north-up CRS transform (must emit zero deprecation warnings)
+        tr = rio.Affine(10.0, 0.0, 500000.0, 0.0, -10.0, 5200000.0)
+        ls_crs = pls.Landscape(arr, res=(10, 10), nodata=0, transform=tr)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            centroids_crs = ls_crs.centroids()
+        self.assertEqual(len(w), 0)
+        expected_crs = np.array(
+            [
+                [500005.0, 5199995.0],
+                [500030.0, 5199990.0],
+                [
+                    500000.0 + (1 / 3 + 0.5) * 10.0,
+                    5200000.0 - (8 / 3 + 0.5) * 10.0,
+                ],
+            ]
+        )
+        np.testing.assert_allclose(
+            centroids_crs[c_cols], expected_crs, rtol=0, atol=1e-12
+        )
+
+        # rotated/sheared Affine parity vs center_of_mass + rasterio
+        rot_tr = rio.Affine(10.0, 2.5, 500000.0, -1.5, -10.0, 5200000.0)
+        ls_rot = pls.Landscape(arr, res=(10, 10), nodata=0, transform=rot_tr)
+        for ls_case in (ls_rot, pls.Landscape(self.landscape_fp)):
+            ref_coords = []
+            for class_val in ls_case.classes:
+                label_arr, num_patches = ls_case.class_label(class_val)
+                com = np.atleast_2d(
+                    ndimage.center_of_mass(
+                        label_arr > 0,
+                        labels=label_arr,
+                        index=np.arange(1, num_patches + 1),
+                    )
+                )
+                xs, ys = rio.transform.xy(
+                    ls_case.transform, com[:, 0], com[:, 1], offset="center"
+                )
+                ref_coords.append(np.column_stack((xs, ys)))
+            got = ls_case.centroids()[c_cols].to_numpy()
+            expected = np.vstack(ref_coords)
+            np.testing.assert_allclose(got, expected, rtol=0, atol=1e-12)
+
+        # edge cases: empty, all-zero, non-contiguous labels, empty classes
+        zero_arr = np.zeros((3, 3), dtype=int)
+        for empty_arr in (np.empty((0, 0), dtype=int), zero_arr):
+            out = ls_px.compute_patch_centroids(empty_arr)
+            self.assertEqual(out.shape, (0, 2))
+            self.assertTrue(np.issubdtype(out.dtype, np.floating))
+
+        gap_arr = np.array([[0, 1], [3, 3]])
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            non_contig = ls_px.compute_patch_centroids(gap_arr)
+        self.assertEqual(len(w), 0)
+        np.testing.assert_allclose(
+            non_contig, [[1.0, 0.0], [0.5, 1.0]], rtol=0, atol=1e-12
+        )
+
+        ls_empty = pls.Landscape(zero_arr, res=(1, 1), nodata=0)
+        empty_df = ls_empty._patch_centroid_df
+        self.assertEqual(empty_df.shape, (0, 2))
+        self.assertEqual(list(empty_df.columns), c_cols)
+
     def test_metric_dataframes(self):
         ls = self.ls
         patch_metrics = set(pls.Landscape.PATCH_METRICS)
@@ -170,6 +259,31 @@ class TestLandscape(unittest.TestCase):
             np.all(patch_df.columns.drop("class_val") == pls.Landscape.PATCH_METRICS)
         )
         self.assertEqual(patch_df.index.name, "patch_id")
+        c_cols = ["centroid_x", "centroid_y"]
+        patch_centroids_df = ls.compute_patch_metrics_df(centroids=True)
+        self.assertIn("centroid_x", patch_centroids_df.columns)
+        self.assertIn("centroid_y", patch_centroids_df.columns)
+        self.assertFalse(patch_centroids_df[c_cols].isna().any().any())
+        for m, exp_cols in (
+            (["centroids"], ["class_val", *c_cols]),
+            (["area", "centroids"], ["class_val", "area", *c_cols]),
+        ):
+            df_dup = ls.compute_patch_metrics_df(metrics=m, centroids=True)
+            self.assertEqual(list(df_dup.columns), exp_cols)
+
+        ls_tr = pls.Landscape(self.landscape_fp)
+        patch_crs_df = ls_tr.compute_patch_metrics_df(centroids=True)
+        bounds = rio.transform.array_bounds(
+            ls_tr.landscape_arr.shape[0],
+            ls_tr.landscape_arr.shape[1],
+            ls_tr.transform,
+        )
+        self.assertTrue((patch_crs_df["centroid_x"] >= bounds[0]).all())
+        self.assertTrue((patch_crs_df["centroid_x"] <= bounds[2]).all())
+        self.assertTrue((patch_crs_df["centroid_y"] >= bounds[1]).all())
+        self.assertTrue((patch_crs_df["centroid_y"] <= bounds[3]).all())
+        class_centroids = ls_tr.centroids(class_val=ls_tr.classes[0])
+        self.assertEqual(list(class_centroids.columns), c_cols)
         # try that raised ValueErrors have different error messages depending on the
         # context
         with self.assertRaises(ValueError) as cm:
@@ -190,7 +304,9 @@ class TestLandscape(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             ls.compute_class_metrics_df(metrics=["foo"])
         self.assertIn("is not among", str(cm.exception))
-        for metric in patch_metrics.union(landscape_metrics.difference(class_metrics)):
+        for metric in patch_metrics.union(
+            landscape_metrics.difference(class_metrics), {"centroids"}
+        ):
             with self.assertRaises(ValueError) as cm:
                 ls.compute_class_metrics_df(metrics=[metric])
             self.assertIn("cannot be computed", str(cm.exception))
@@ -206,7 +322,9 @@ class TestLandscape(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             ls.compute_landscape_metrics_df(metrics=["foo"])
         self.assertIn("is not among", str(cm.exception))
-        for metric in patch_metrics.union(class_metrics.difference(landscape_metrics)):
+        for metric in patch_metrics.union(
+            class_metrics.difference(landscape_metrics), {"centroids"}
+        ):
             with self.assertRaises(ValueError) as cm:
                 ls.compute_landscape_metrics_df(metrics=[metric])
             self.assertIn("cannot be computed", str(cm.exception))
