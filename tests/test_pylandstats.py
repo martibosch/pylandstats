@@ -124,6 +124,24 @@ class TestLandscape(unittest.TestCase):
                 getattr(ls, method)()
                 self.assertGreater(len(w), 0)
 
+    def test_core_area_count_boundary(self):
+        # Two 5 x 3 patches meet in the middle. The shared edge always counts.
+        arr = np.ones((5, 6))
+        arr[:, 3:] = 2
+        ls = pls.Landscape(arr, res=(1, 1))
+        for count_boundary, expected in [(False, [3, 3]), (True, [10, 10])]:
+            areas = ls.core_area(hectares=False, count_boundary=count_boundary)
+            np.testing.assert_array_equal(areas["core_area"], expected)
+
+        # At depth two only the outermost column of each patch remains.
+        self.assertEqual(
+            ls.number_of_disjunct_core_areas(count_boundary=True, edge_depth=2), 2
+        )
+
+        # A patch covering the whole landscape has no background cells to drop.
+        ls = pls.Landscape(np.ones((3, 3)), res=(1, 1))
+        self.assertEqual(ls.total_core_area(hectares=False, count_boundary=True), 9)
+
     def test_euclidean_nearest_neighbor(self):
         # the euclidean nearest neighbor is computed by querying an increasing number of
         # neighbors of each patch edge pixel, so test a class whose two patches have
