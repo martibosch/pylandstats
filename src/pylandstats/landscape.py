@@ -55,9 +55,6 @@ def compute_core_label_arr(label_arr, count_boundary, edge_depth):
     core_label_arr : numpy.ndarray
         An integer raster of core areas only where each patch has a unique label.
     """
-    if not count_boundary:
-        label_arr = np.pad(label_arr, 1, mode="constant", constant_values=0)
-
     # ACHTUNG: we use the 4-neighborhood kernel to compute the core areas (this is how
     # it is done in FRAGSTATS/landscapemetrics)
     return np.where(
@@ -65,6 +62,7 @@ def compute_core_label_arr(label_arr, count_boundary, edge_depth):
             label_arr,
             structure=NEIGHBORHOOD_KERNEL_DICT["4"],
             iterations=edge_depth,
+            border_value=int(count_boundary),
         ),
         label_arr,
         0,
@@ -1112,7 +1110,7 @@ class Landscape:
                     ).ravel()
                 )
                 .value_counts()
-                .drop(0)
+                .drop(0, errors="ignore")
             )
             core_areas = np.zeros(label_arr.max(), dtype=core_area_ser.dtype)
             core_areas[core_area_ser.index - 1] = core_area_ser.values
