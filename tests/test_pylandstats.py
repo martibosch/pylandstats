@@ -96,6 +96,15 @@ class TestLandscape(unittest.TestCase):
             ls_moore.number_of_patches(), ls_von_neumann.number_of_patches()
         )
 
+    def test_euclidean_nearest_neighbor_rectangular_cells(self):
+        # The closest patch to the top left depends on the cell dimensions.
+        arr = np.zeros((4, 3))
+        arr[0, 0] = arr[0, 2] = arr[3, 0] = 1
+        for res, expected in [((10, 1), [3, 20, 3]), ((1, 10), [2, 2, 30])]:
+            ls = pls.Landscape(arr, res=res)
+            enn = ls.euclidean_nearest_neighbor(class_val=1)
+            np.testing.assert_allclose(enn, expected)
+
     def test_metrics_warnings(self):
         # test that warnings are raised
 
