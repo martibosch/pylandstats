@@ -387,7 +387,11 @@ class Landscape:
             nonzero_i_idx, nonzero_j_idx = np.nonzero(edges_arr)
             # this gives all the non-zero labels
             labels = label_arr[nonzero_i_idx, nonzero_j_idx]
-            coords = np.column_stack((nonzero_i_idx, nonzero_j_idx))
+            # Scale before querying the tree since rectangular cells can change
+            # which patch is nearest.
+            coords = np.column_stack(
+                (nonzero_i_idx * self.cell_height, nonzero_j_idx * self.cell_width)
+            )
 
             # sort labels/coordinates by the feature value
             sorter = np.argsort(labels)
@@ -468,11 +472,6 @@ class Landscape:
             enn = min_dist[unique_labels]
             enn[np.isinf(enn)] = np.nan
             # end KDTree
-
-            if np.isclose(self.cell_width, self.cell_height, rtol=CELLLENGTH_RTOL):
-                enn *= self.cell_width
-            else:
-                enn *= np.sqrt(self.cell_area)
 
             return enn
 
